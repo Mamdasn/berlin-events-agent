@@ -185,6 +185,13 @@ def test_same_origin_accepts_matching_origin():
     service.require_same_origin(request)
 
 
+def test_pick_changes_use_a_distinct_authenticated_post_route():
+    route = _route("/editors-choice/changes")
+    assert route.methods == {"POST"}
+    assert any(dep.call is service.require_session for dep in route.dependant.dependencies)
+    assert not any(r.path == "/editors-choice" and "POST" in r.methods for r in service.app.routes)
+
+
 def test_editors_choice_rejects_bad_json(tmp_path, monkeypatch):
     _init_serializer(monkeypatch, tmp_path)
     request = FakeRequest(json_error=ValueError("bad json"))

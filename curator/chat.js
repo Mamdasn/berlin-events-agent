@@ -666,8 +666,8 @@ async function applyFeatured() {
   savingPicks = true;
   featuredApply.disabled = true;
   try {
-    const res = await fetch("editors-choice", {
-      method: "PATCH",
+    const res = await fetch("editors-choice/changes", {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ items }),
     });

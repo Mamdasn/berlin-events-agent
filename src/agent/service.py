@@ -444,7 +444,9 @@ async def editors_choice_list(sid: str = Depends(require_session)):
     return {"items": items}
 
 
-@app.patch("/editors-choice")
+# The front proxy accepts POST. A distinct path prevents an older server
+# from interpreting a change set as a complete replacement.
+@app.post("/editors-choice/changes")
 async def editors_choice_set(request: Request, sid: str = Depends(require_session)):
     require_same_origin(request)
     body = await read_json_object(request)
