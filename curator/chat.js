@@ -284,7 +284,7 @@ function applyRecommendations(view, payload) {
     if (card) updateSurfaceCard(card, ev);
 
     const staged = desired.get(eventId);
-    if (featuredDirty && staged && !staged.note && ev.reason) {
+    if (!savingPicks && staged && !loadedPicks.has(eventId) && !staged.note && ev.reason) {
       staged.note = ev.reason;
       renderFeatured();
     }
@@ -511,12 +511,30 @@ input.addEventListener("keydown", (e) => {
 });
 
 const desired = new Map();
-let featuredDirty = false;
+const loadedPicks = new Map();
+let savingPicks = true;
 
-function setDirty(v) {
-  featuredDirty = v;
-  featuredApply.disabled = !v;
-  if (featuredStatus) featuredStatus.textContent = v ? "Pending apply" : "Synced";
+function pickChanges() {
+  const changes = [];
+  for (const [event_id, pick] of desired) {
+    const previous = loadedPicks.get(event_id);
+    if (!previous || previous.note !== pick.note) {
+      changes.push({event_id, note: pick.note, version: previous?.selected_at ?? null});
+    }
+  }
+  for (const [event_id, pick] of loadedPicks) {
+    if (!desired.has(event_id)) changes.push({event_id, version: pick.selected_at, remove: true});
+  }
+  return changes;
+}
+
+function updatePending() {
+  const changes = pickChanges();
+  const dates = new Set(changes.map(({event_id}) => (desired.get(event_id) || loadedPicks.get(event_id)).date));
+  featuredApply.disabled = !changes.length;
+  featuredStatus.textContent = changes.length
+    ? changes.length + " pending · " + [...dates].sort().join(", ")
+    : "Synced";
 }
 
 function dayPicks() {
@@ -544,27 +562,29 @@ async function loadFeatured() {
       window.location.assign("login.html");
       return;
     }
+    if (!res.ok) throw new Error("Could not load picks");
     const data = await res.json();
+    if (!Array.isArray(data.items) || data.items.some(it => !it?.selected_at || !it.event_id)) {
+      throw new Error("Invalid picks");
+    }
+    loadedPicks.clear();
     desired.clear();
-    (data.items || []).forEach((it) => {
-      desired.set(it.event_id, {
-        event_id: it.event_id,
-        title: it.title,
-        date: it.date,
-        time: it.time,
-        location: it.location,
-        note: it.note || null,
-      });
+    data.items.forEach((it) => {
+      loadedPicks.set(it.event_id, it);
+      desired.set(it.event_id, {...it});
     });
-    setDirty(false);
+    savingPicks = false;
+    updatePending();
     renderFeatured();
     document.dispatchEvent(new CustomEvent("featured-changed"));
   } catch {
-    featuredList.textContent = "Could not load featured events.";
+    featuredStatus.textContent = "Could not load picks. Reload the page.";
+    featuredApply.disabled = true;
   }
 }
 
 function stageAdd(ev) {
+  if (savingPicks) return;
   const event = normalizeEvent(ev);
   if (!event) return;
   if (desired.has(event.event_id)) {
@@ -572,7 +592,12 @@ function stageAdd(ev) {
     updateSurfaceCards();
     return;
   }
-  desired.set(event.event_id, {
+  const previous = loadedPicks.get(event.event_id);
+  if (!previous && !event.date) {
+    showSnackbar("Date missing", "Open the dated event before adding it.");
+    return;
+  }
+  desired.set(event.event_id, previous ? {...previous} : {
     event_id: event.event_id,
     title: event.title,
     date: event.date,
@@ -580,14 +605,15 @@ function stageAdd(ev) {
     location: event.location,
     note: event.reason || null,
   });
-  setDirty(true);
+  updatePending();
   showFeatured();
   document.dispatchEvent(new CustomEvent("featured-changed"));
 }
 
 function stageRemove(eventId) {
+  if (savingPicks) return;
   if (desired.delete(eventId)) {
-    setDirty(true);
+    updatePending();
     renderFeatured();
     document.dispatchEvent(new CustomEvent("featured-changed"));
   }
@@ -634,16 +660,14 @@ function renderFeatured() {
 }
 
 async function applyFeatured() {
-  if (!featuredDirty) return;
+  if (savingPicks) return;
+  const items = pickChanges();
+  if (!items.length) return;
+  savingPicks = true;
   featuredApply.disabled = true;
-  const appliedCount = desired.size;
-  const items = [...desired.values()].map((it) => ({
-    event_id: it.event_id,
-    note: it.note || null,
-  }));
   try {
     const res = await fetch("editors-choice", {
-      method: "POST",
+      method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ items }),
     });
@@ -651,16 +675,17 @@ async function applyFeatured() {
       window.location.assign("login.html");
       return;
     }
-    if (res.ok) {
-      await loadFeatured();
-      showSnackbar(
-        "Changes applied",
-        appliedCount + " curated event" + (appliedCount === 1 ? " was" : "s were") + " saved."
-      );
+    if (res.status === 409) {
+      featuredStatus.textContent = "Picks changed elsewhere. Reload before editing.";
+      return;
     }
-    else setDirty(true);
+    if (!res.ok) throw new Error("Could not save picks");
+    await loadFeatured();
+    showSnackbar("Changes applied", items.length + (items.length === 1 ? " change" : " changes") + " saved.");
   } catch {
-    setDirty(true);
+    savingPicks = false;
+    updatePending();
+    featuredStatus.textContent = "Save failed. Try again.";
   }
 }
 
@@ -693,9 +718,9 @@ function showSnackbar(title, message) {
 }
 
 function resetFeatured() {
-  if (!desired.size) return;
-  desired.clear();
-  setDirty(true);
+  if (savingPicks || !dayPicks().length) return;
+  for (const pick of dayPicks()) desired.delete(pick.event_id);
+  updatePending();
   renderFeatured();
   document.dispatchEvent(new CustomEvent("featured-changed"));
 }

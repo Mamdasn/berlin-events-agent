@@ -3,7 +3,7 @@ import logging
 import re
 import secrets
 import time
-from datetime import date as _date
+from datetime import date as _date, datetime
 from pathlib import Path
 
 import pyotp
@@ -21,7 +21,7 @@ from agent import secret_store
 from agent._password import verify_password
 from agent.config import config
 from agent.db.client import db
-from agent.db.repository import events
+from agent.db.repository import PickConflict, events
 
 CURATOR_DIR = Path(__file__).resolve().parents[2] / "curator"
 SESSION_PREFIX = "ec:session:"
@@ -211,6 +211,7 @@ def parse_editor_choice_items(body):
     if not isinstance(raw_items, list):
         raise HTTPException(status_code=400, detail="items must be a list")
     items = []
+    seen = set()
     for raw in raw_items:
         if not isinstance(raw, dict):
             raise HTTPException(status_code=400, detail="each item must be an object")
@@ -221,14 +222,30 @@ def parse_editor_choice_items(body):
             raise HTTPException(status_code=400, detail="event_id must be an integer")
         if isinstance(raw_event_id, int):
             event_id = raw_event_id
-        elif isinstance(raw_event_id, str) and _EVENT_ID_RE.fullmatch(raw_event_id.strip()):
+        elif isinstance(raw_event_id, str) and len(raw_event_id.strip()) <= 19 and _EVENT_ID_RE.fullmatch(raw_event_id.strip()):
             event_id = int(raw_event_id)
         else:
             raise HTTPException(status_code=400, detail="event_id must be an integer")
+        if event_id in seen or not 0 < event_id <= 2**63 - 1:
+            raise HTTPException(status_code=400, detail="Invalid or duplicate event_id")
+        seen.add(event_id)
+        if "version" not in raw:
+            raise HTTPException(status_code=400, detail="Reload picks before saving")
+        version = raw["version"]
+        if version is not None:
+            try:
+                version = datetime.fromisoformat(version)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Invalid pick version")
+            if version.tzinfo is None:
+                raise HTTPException(status_code=400, detail="Missing pick time zone")
+        remove = raw.get("remove", False)
+        if not isinstance(remove, bool) or (remove and version is None):
+            raise HTTPException(status_code=400, detail="Invalid removal")
         note = raw.get("note")
         if note is not None and not isinstance(note, str):
             raise HTTPException(status_code=400, detail="note must be a string")
-        items.append({"event_id": event_id, "note": note})
+        items.append({"event_id": event_id, "note": note or None, "version": version, "remove": remove})
     return items
 
 
@@ -427,11 +444,15 @@ async def editors_choice_list(sid: str = Depends(require_session)):
     return {"items": items}
 
 
-@app.post("/editors-choice")
+@app.patch("/editors-choice")
 async def editors_choice_set(request: Request, sid: str = Depends(require_session)):
     require_same_origin(request)
     body = await read_json_object(request)
     items = parse_editor_choice_items(body)
-    await run_in_threadpool(events.set_featured, items)
-    await run_in_threadpool(_invalidate_map_cache)
+    if items:
+        try:
+            await run_in_threadpool(events.apply_featured, items)
+        except PickConflict:
+            raise HTTPException(status_code=409, detail="Picks changed. Reload before saving.")
+        await run_in_threadpool(_invalidate_map_cache)
     return {"ok": True, "count": len(items)}

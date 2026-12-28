@@ -202,7 +202,9 @@ def test_editors_choice_rejects_invalid_items(tmp_path, monkeypatch):
         {"items": ["bad"]},
         {"items": [{}]},
         {"items": [{"event_id": "1.5"}]},
-        {"items": [{"event_id": 1, "note": 3}]},
+        {"items": [{"event_id": 1, "version": None, "note": 3}]},
+        {"items": [{"event_id": 1, "version": "bad date"}]},
+        {"items": [{"event_id": 1, "version": None}] * 2},
     ]
     for body in invalid_bodies:
         request = FakeRequest(body=body)
@@ -214,8 +216,8 @@ def test_editors_choice_rejects_invalid_items(tmp_path, monkeypatch):
 def test_parse_editor_choice_accepts_empty_and_valid_items():
     assert service.parse_editor_choice_items({"items": []}) == []
     assert service.parse_editor_choice_items(
-        {"items": [{"event_id": "12", "note": "Worth a look", "extra": "ignored"}]}
-    ) == [{"event_id": 12, "note": "Worth a look"}]
+        {"items": [{"event_id": "12", "version": None, "note": "Worth a look", "extra": "ignored"}]}
+    ) == [{"event_id": 12, "note": "Worth a look", "version": None, "remove": False}]
 
 
 def test_login_lockout_in_memory(tmp_path, monkeypatch):
