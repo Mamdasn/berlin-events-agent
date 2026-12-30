@@ -29,6 +29,10 @@ _EDITORS_CHOICE_SCHEMA = """
 """
 
 
+class PickConflict(Exception):
+    """A submitted pick was changed after the editor loaded it."""
+
+
 class EventRepository:
     def __init__(self, database: Database = db, cfg=config):
         self.db = database
@@ -186,30 +190,44 @@ class EventRepository:
 
         return self.db.execute(run)
 
-    def set_featured(self, items, selected_by=None):
+    def apply_featured(self, items, selected_by=None):
         selected_by = selected_by or self.config.EDITOR_NAME
-        desired = {}
-        for item in items:
-            desired[int(item["event_id"])] = item.get("note") or None
-        rows = [(event_id, note, selected_by) for event_id, note in desired.items()]
-        ids = list(desired)
+        additions, edits, removals = [], [], []
+        for item in sorted(items, key=lambda it: it["event_id"]):
+            event_id, version = item["event_id"], item["version"]
+            if item["remove"]:
+                removals.append((event_id, version))
+            elif version is None:
+                additions.append((event_id, item["note"], selected_by))
+            else:
+                edits.append((event_id, version, item["note"], selected_by))
 
         def run(cur):
-            if not ids:
-                cur.execute("DELETE FROM editors_choice")
-                return cur.rowcount
-            cur.execute("DELETE FROM editors_choice WHERE event_id <> ALL(%s)", (ids,))
-            psycopg2.extras.execute_values(
-                cur,
-                """
+            # Compare inside each write. One stale change rolls back the whole batch.
+            def apply(rows, sql):
+                if rows and len(psycopg2.extras.execute_values(cur, sql, rows, fetch=True)) != len(rows):
+                    raise PickConflict
+
+            apply(additions, """
                 INSERT INTO editors_choice (event_id, note, selected_by)
-                VALUES %s
-                ON CONFLICT (event_id)
-                DO UPDATE SET note = EXCLUDED.note
-                """,
-                rows,
-            )
-            return cur.rowcount
+                SELECT pick.id, pick.note, pick.editor
+                FROM (VALUES %s) AS pick(id, note, editor)
+                JOIN visible_events e ON e.id = pick.id
+                ON CONFLICT (event_id) DO NOTHING RETURNING event_id
+            """)
+            apply(edits, """
+                UPDATE editors_choice AS ec
+                SET note = edit.note, selected_by = edit.editor, selected_at = clock_timestamp()
+                FROM (VALUES %s) AS edit(id, version, note, editor)
+                WHERE ec.event_id = edit.id AND ec.selected_at = edit.version
+                RETURNING ec.event_id
+            """)
+            apply(removals, """
+                DELETE FROM editors_choice AS ec
+                USING (VALUES %s) AS removal(id, version)
+                WHERE ec.event_id = removal.id AND ec.selected_at = removal.version
+                RETURNING ec.event_id
+            """)
 
         return self.db.execute(run)
 

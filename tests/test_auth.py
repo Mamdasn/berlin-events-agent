@@ -185,6 +185,13 @@ def test_same_origin_accepts_matching_origin():
     service.require_same_origin(request)
 
 
+def test_pick_changes_use_a_distinct_authenticated_post_route():
+    route = _route("/editors-choice/changes")
+    assert route.methods == {"POST"}
+    assert any(dep.call is service.require_session for dep in route.dependant.dependencies)
+    assert not any(r.path == "/editors-choice" and "POST" in r.methods for r in service.app.routes)
+
+
 def test_editors_choice_rejects_bad_json(tmp_path, monkeypatch):
     _init_serializer(monkeypatch, tmp_path)
     request = FakeRequest(json_error=ValueError("bad json"))
@@ -202,7 +209,9 @@ def test_editors_choice_rejects_invalid_items(tmp_path, monkeypatch):
         {"items": ["bad"]},
         {"items": [{}]},
         {"items": [{"event_id": "1.5"}]},
-        {"items": [{"event_id": 1, "note": 3}]},
+        {"items": [{"event_id": 1, "version": None, "note": 3}]},
+        {"items": [{"event_id": 1, "version": "bad date"}]},
+        {"items": [{"event_id": 1, "version": None}] * 2},
     ]
     for body in invalid_bodies:
         request = FakeRequest(body=body)
@@ -214,8 +223,8 @@ def test_editors_choice_rejects_invalid_items(tmp_path, monkeypatch):
 def test_parse_editor_choice_accepts_empty_and_valid_items():
     assert service.parse_editor_choice_items({"items": []}) == []
     assert service.parse_editor_choice_items(
-        {"items": [{"event_id": "12", "note": "Worth a look", "extra": "ignored"}]}
-    ) == [{"event_id": 12, "note": "Worth a look"}]
+        {"items": [{"event_id": "12", "version": None, "note": "Worth a look", "extra": "ignored"}]}
+    ) == [{"event_id": 12, "note": "Worth a look", "version": None, "remove": False}]
 
 
 def test_login_lockout_in_memory(tmp_path, monkeypatch):
